@@ -13,7 +13,7 @@ simulation:
 # Measured on CARLA 1.0 (Town10HD_Opt, 2026-11-23) from the actor bounding box and
 # VehiclePhysicsControl.wheels (wheel locations are in world METERS in this build).
 vehicle:
-  blueprint: vehicle.tesla.model3
+  blueprint: vehicle.lincoln.mkz
   length_m: 4.694                # 2 * bbox.extent.x
   width_m: 2.088                 # 2 * bbox.extent.y (includes mirrors -> conservative)
   wheelbase_m: 2.875             # front axle x - rear axle x
