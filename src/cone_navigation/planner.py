@@ -178,6 +178,31 @@ def _sat_intersect(ego, cones):
     return ~sep
 
 
+def _ego_cone_overlap(x, y, c, s, half_l, half_w, cone):
+    """Separating-axis test of many ego rectangles against ONE cone rectangle.
+
+    Ego rectangles are given analytically (centre x, y; heading cos c, sin s;
+    half extents), so their projections need no corner min/max. cone: (4, 2).
+    Returns bool array (same shape as x): True where they overlap. Same result as
+    ``_sat_intersect`` on the corner representation."""
+    kx, ky = cone[:, 0], cone[:, 1]
+    sep = np.zeros(np.shape(x), dtype=bool)
+    # ego axes u = (c, s) and v = (-s, c)
+    for ax, ay, h in ((c, s, half_l), (-s, c, half_w)):
+        e = x * ax + y * ay
+        p = [kx[i] * ax + ky[i] * ay for i in range(4)]
+        pmin = np.minimum(np.minimum(p[0], p[1]), np.minimum(p[2], p[3]))
+        pmax = np.maximum(np.maximum(p[0], p[1]), np.maximum(p[2], p[3]))
+        sep |= (e + h < pmin) | (pmax < e - h)
+    # cone axes (edges; need not be unit length)
+    for a in (cone[0] - cone[1], cone[1] - cone[2]):
+        pk = cone @ a
+        e = x * a[0] + y * a[1]
+        r = half_l * np.abs(c * a[0] + s * a[1]) + half_w * np.abs(-s * a[0] + c * a[1])
+        sep |= (e + r < pk.min()) | (pk.max() < e - r)
+    return ~sep
+
+
 def _outside_corridors(cs, cd, corridors: list[Region]):
     """Bool mask: point (s, d) not inside any permitted corridor. Points beyond
     the corridors' total s-extent are clamped into it (behind the start / past
@@ -245,18 +270,25 @@ class LocalPlanner:
                         cands.append((d1, L1, delay, True))
         s_ret = None if ahead_hi is None else ahead_hi + g.length_m / 2 + cfg.return_gap_m
 
-        D = np.empty((len(cands), len(S))); D1 = np.empty_like(D); D2 = np.empty_like(D)
-        for i, (d1, L1, delay, ret) in enumerate(cands):
-            # Delayed candidates hold the current offset (slope 0) until s0 + delay;
-            # the MPC absorbs any small initial heading error.
-            d, dd, ddd = quintic_blend(S, s0 + delay, L1, d0, d1, m0 if delay == 0 else 0.0)
-            if ret:
-                start = max(s_ret, s0 + delay + L1)
-                L2 = max(L1, 15.0)
-                r, rd, rdd = quintic_blend(S, start, L2, d1, cfg.d_home)
-                after = S >= start
-                d, dd, ddd = np.where(after, r, d), np.where(after, rd, dd), np.where(after, rdd, ddd)
-            D[i], D1[i], D2[i] = d, dd, ddd
+        # All candidates at once (broadcast over the candidate axis; identical to
+        # calling quintic_blend per candidate, ~50x fewer numpy calls).
+        cd1 = np.array([c[0] for c in cands], float)[:, None]
+        cL1 = np.array([c[1] for c in cands], float)[:, None]
+        cdel = np.array([c[2] for c in cands], float)[:, None]
+        cret = np.array([c[3] is True for c in cands])
+        slope = np.where(cdel == 0, m0, 0.0)
+        # Delayed candidates hold the current offset (slope 0) until s0 + delay;
+        # the MPC absorbs any small initial heading error.
+        D, D1, D2 = quintic_blend(S[None, :], s0 + cdel, cL1, d0, cd1, slope)
+        D, D1, D2 = (np.broadcast_to(a, (len(cands), len(S))).copy() for a in (D, D1, D2))
+        if cret.any():
+            start = np.maximum(s_ret, s0 + cdel[cret] + cL1[cret])
+            L2 = np.maximum(cL1[cret], 15.0)
+            r, rd, rdd = quintic_blend(S[None, :], start, L2, cd1[cret], cfg.d_home)
+            after = S[None, :] >= start
+            D[cret] = np.where(after, r, D[cret])
+            D1[cret] = np.where(after, rd, D1[cret])
+            D2[cret] = np.where(after, rdd, D2[cret])
 
         # "Continue" candidate: the previously committed PASS path, re-sampled on
         # the new s-grid. Without it, every replan restarts the transition curve at
@@ -332,9 +364,24 @@ class LocalPlanner:
                     (S[:, None] - reach <= K[:, :, 0].max(1)[None])).any(1)
             idx = np.flatnonzero(near)
             if len(idx):
-                sub = ego[:, idx]
-                for lo in range(0, len(D), 256):     # chunk to bound memory
-                    bad_pt[lo:lo + 256, idx] |= _sat_intersect(sub[lo:lo + 256], K).any(-1)
+                # Bounding-circle pre-filter: only (candidate, sample, cone) triples whose
+                # circumscribed circles overlap can intersect, so only those get the exact
+                # SAT test. Same result as testing every triple, far less work (the full
+                # test took up to ~0.5 s per plan with many cones, stalling the tick).
+                half_l = g.length_m / 2 + cfg.vehicle_buffer_m
+                half_w = g.width_m / 2 + cfg.vehicle_buffer_m
+                r_ego = math.hypot(half_l, half_w)
+                kc = K.mean(axis=1)                                         # (M, 2)
+                r_k = np.linalg.norm(K - kc[:, None], axis=-1).max(1)      # (M,)
+                ecs, ecd = cs[:, idx], cd[:, idx]                           # (C, n')
+                cpsi, spsi = np.cos(psi[:, idx]), np.sin(psi[:, idx])
+                for m in range(len(K)):
+                    close = np.hypot(ecs - kc[m, 0], ecd - kc[m, 1]) <= r_ego + r_k[m] + 1e-9
+                    ci, si = np.nonzero(close)
+                    if len(ci):
+                        hit = _ego_cone_overlap(ecs[ci, si], ecd[ci, si], cpsi[ci, si], spsi[ci, si],
+                                                half_l, half_w, K[m])
+                        bad_pt[ci[hit], idx[si[hit]]] = True
         first = np.where(bad_pt.any(1), bad_pt.argmax(1), len(S))
         return first
 

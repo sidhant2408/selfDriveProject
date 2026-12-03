@@ -19,6 +19,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]
+# scripts/run_episode.py --verify-cones (install the CUDA torch build first for GPU)
+perception = ["ultralytics>=8.3", "opencv-python>=4.8"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

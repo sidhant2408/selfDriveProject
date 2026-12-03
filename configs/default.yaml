@@ -13,7 +13,7 @@ simulation:
 # Measured on CARLA 1.0 (Town10HD_Opt, 2026-11-23) from the actor bounding box and
 # VehiclePhysicsControl.wheels (wheel locations are in world METERS in this build).
 vehicle:
-  blueprint: vehicle.tesla.model3
+  blueprint: vehicle.lincoln.mkz
   length_m: 4.694                # 2 * bbox.extent.x
   width_m: 2.088                 # 2 * bbox.extent.y (includes mirrors -> conservative)
   wheelbase_m: 2.875             # front axle x - rear axle x
@@ -90,6 +90,49 @@ uncertainty:
   fixed_margin_m: 0.40
   adaptive_base_m: 0.30
   adaptive_k: 2.0
+
+# Camera check of the LiDAR targets (scripts/run_episode.py --verify-cones).
+# Uses the existing LidarSensor + CameraSensor; YOLO runs in a background thread
+# on the newest frame, so the simulation never waits for it. With
+# --cone-source verified the planner drives on the confirmed cones (cone_map);
+# otherwise it keeps using ground truth and this only labels what the LiDAR sees.
+cone_verification:
+  detector:
+    weights_path: models/cone_yolo.pt   # relative to the project root, or absolute
+    cone_classes: [cone, cones, traffic-cone, traffic_cone, traffic cone, traffic-cones]  # Roboflow class names
+    conf_threshold: 0.35
+    iou_threshold: 0.5
+    image_size: 640                # the imgsz the model was trained with
+    device: null                   # null = CUDA if available, else CPU; or "cpu", "0"
+    half: false                    # true = FP16 on CUDA (faster)
+  lidar_targets:                   # LiDAR sensor frame: x forward, y right
+    min_x_m: 2.0
+    max_x_m: 40.0
+    max_abs_y_m: 6.0
+    min_height_m: 0.08             # above the road height estimated from the strip ahead
+    max_height_m: 1.0
+    cell_m: 0.25                   # points in touching 25 cm cells form one target
+    min_points: 3
+    max_extent_m: 1.2              # wider groups (kerbs, walls, cars) are not targets
+  matching:
+    min_fraction_in_box: 0.5       # share of a target's projected points inside one YOLO box
+    box_margin_px: 6
+    min_projected_points: 2        # fewer visible points = "out of view"
+  cone_map:                        # --cone-source verified: what the planner gets
+    min_hits: 3                    # YOLO confirmations of a LiDAR target before the planner sees it
+    min_score: 0.4                 # YOLO confidence needed for a confirmation
+    min_cone_ratio: 0.5            # confirmations / times the target was in view
+    gate_m: 0.5                    # association radius (closure cones stand ~0.9 m apart)
+    tentative_timeout_frames: 40   # forget an unconfirmed target after 2 s without a confirmation
+    range_bias_m: 0.10             # LiDAR sees the near face; push the centre back by this
+    cone_size_m: 0.48              # footprint handed to the planner (upright cone)
+  truth_match_radius_m: 0.75       # evaluation only: target counts as a real cone within this distance
+  log_every_s: 1.0
+  window:
+    enabled: true
+    max_fps: 30
+    scale: 0.75                    # 1280x720 camera shown at 960x540
+    show_rejected: true            # false (or --no-red) hides the red NOT CONE targets
 
 smoke_test:
   duration_s: 10.0

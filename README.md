@@ -267,6 +267,37 @@ Outputs go to `outputs/<name>_<timestamp>/`:
 - smoke test: `state_log.csv`, `smoke_test.png`, `summary.json`
 - scenario: `scene.json` (road, corridors, cone registry, observations), `scene.png`
 
+### Camera check of the LiDAR targets (YOLO)
+
+`--verify-cones` checks whether each target the existing LiDAR sees is a traffic cone, using a YOLO model on the front camera. It adds a second window showing the front camera with the boxes drawn live.
+
+`--cone-source verified` (implies `--verify-cones`) makes the planner **drive on those cones** instead of the ground-truth cones. A LiDAR target becomes a cone for the planner once YOLO has confirmed it 3 times with confidence ≥ 0.4, and confirmations are at least half of the times it was in view. Its position comes from the LiDAR, averaged over the confirmations and weighted towards close range. Confirmed cones stay in the map after they leave the camera view, so the planner still knows about a cone the car is driving past. The planner reads this map without waiting: it copies the current list. Ground truth is then used only for the evaluation metrics, plus a final map-vs-truth comparison in `summary.json` and `verified_cone_map.json`. Settings are under `cone_verification.cone_map`. Without `--cone-source verified` the planner keeps using ground truth and the check only labels what the LiDAR sees.
+
+```powershell
+& $py -m pip install -e ".[perception]"      # ultralytics + OpenCV (install the CUDA torch build first for GPU)
+copy ..\selfDriveProject-carla-0.10.0\models\cone_yolo.pt models\   # or pass --weights PATH
+& $py scripts\run_episode.py scenarios\partial_obstruction.yaml --realtime --verify-cones                # label only
+& $py scripts\run_episode.py scenarios\partial_obstruction.yaml --realtime --cone-source verified        # drive on them
+& $py scripts\run_episode.py scenarios\tapered_diversion.yaml --realtime --verify-cones --weights D:\path\to\best.pt
+```
+
+How it works ([cone_verification.py](src/cone_navigation/cone_verification.py)):
+- **LiDAR targets** come from the existing `LidarSensor` sweeps. As in `visualize_lidar.py`, it estimates the road height from the strip ahead and keeps points 0.08–1.0 m above it. Points in touching 25 cm cells form one target. Groups wider than 1.2 m (kerbs, walls, cars) are dropped.
+- **Matching:** each target's points are projected into the existing `CameraSensor` image with the same pinhole model as `project_lidar.py`. A target is a **cone** when at least half of its projected points fall inside one YOLO cone box. It is **not cone** when it is visible but no box covers it, and **out of view** when it is outside the 90° camera.
+- **No stalls:** after each tick the plant only hands the newest frame pair (same frame id from both sensors) to a background thread, which takes O(1) time. YOLO and the matching run in that thread. If a new pair arrives while the model is busy, it replaces the waiting one, so a slow model lowers the check rate without slowing the simulation. The YOLO model is loaded and warmed up before the first tick. Debug PNG/NPZ saving stays off unless `CONE_LIDAR_DEBUG` / `CONE_CAMERA_DEBUG` is set.
+- **Window:** OpenCV, in its own thread, refreshes at up to 30 fps. It draws the newest camera frame with the newest result:
+  - green boxes: YOLO cones that a LiDAR target confirms
+  - orange boxes: YOLO cones with no LiDAR target
+  - green dots: LiDAR target points confirmed as a cone
+  - red outlines: LiDAR targets marked "NOT CONE"
+  - a header with the YOLO time and how many frames the result lags
+  - press `q` to close the window; the run continues
+  - add `--no-red` to hide every red marking (the rejected "NOT CONE" targets); everything else stays
+- **Outputs:** every run writes `cone_verification_frames.csv` (per verified frame) and `cone_verification_targets.csv` (per target: world position, range, status). `summary.json` gains a `cone_verification` block. For **evaluation only**, it also checks each label against the ground-truth cone positions (within 0.75 m) and reports precision and recall.
+- Settings are under `cone_verification:` in `configs/default.yaml`: class names, confidence, device, FP16, target filter, matching and window. Use `--no-window` to run without the window.
+
+Use `--realtime` to watch. Without it, the simulation runs faster than real time and the camera window fast-forwards. Two things can still make the CARLA view hitch: the planner's slow plans (see Known issues), and a CPU-only YOLO competing with the CARLA server for cores. The verification itself never blocks the tick.
+
 ## Example output (actual output from this machine, 2026-11-23; abridged)
 
 ```
