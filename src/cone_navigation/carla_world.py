@@ -4,7 +4,8 @@ All conversions between the CARLA (left-handed) frame and the map frame happen
 here via ``frames.py``; nothing downstream sees a carla object.
 """
 from __future__ import annotations
-
+import json
+from pathlib import Path
 import math
 from dataclasses import asdict, dataclass
 
@@ -187,6 +188,21 @@ def spawn_cones(sess: CarlaSession, truths: list[ConeObservation], blueprint_id:
         records.append(ConeRecord(obs.cone_id, blueprint_id, obs.state, actor is not None,
                                   actor.id if actor else None, _tf_dict(tf), None,
                                   None, obs.to_dict()))
+    # Export cone positions for LiDAR validation
+    output_dir = Path("outputs/lidar_debug")
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    with (output_dir / "cone_registry.json").open(
+        "w", encoding="utf-8"
+    ) as f:
+        json.dump(
+            [r.to_dict() for r in records],
+            f,
+            indent=4
+        )
+
+    print("[LiDAR Debug] Cone registry saved")
+
     return records
 
 
