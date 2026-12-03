@@ -235,6 +235,14 @@ class LocalPlanner:
         self.geom = geom
         self.prev: Plan | None = None
 
+        # Persistent lane-change state
+        self.lane_change_active = False
+        self.last_obstacle_s = None
+
+        # Fixed return trajectory boundaries
+        self.return_start_s = None
+        self.return_end_s = None
+
     def plan(self, ego: EgoState, cones: list[ConeObservation], road: RoadGeometry,
              corridors: list[Region]) -> Plan:
         cfg, g = self.cfg, self.geom
@@ -248,27 +256,91 @@ class LocalPlanner:
         if len(S) < 2:
             S = np.array([s0, s0 + cfg.sample_spacing_m])
 
-        K = cone_rects_road(cones, road, cfg.cone_margin_m)
+        # K = cone_rects_road(cones, road, cfg.cone_margin_m)
+        # if len(K):
+        #     ks_lo, ks_hi = K[:, :, 0].min(1), K[:, :, 0].max(1)
+        #     keep = (ks_hi >= s0 - g.length_m) & (ks_lo <= S[-1] + g.length_m)
+        #     K, ks_hi = K[keep], ks_hi[keep]
+        # ahead_hi = ks_hi[ks_hi > s0].max() if len(K) and np.any(ks_hi > s0) else None
+
+
+                # Keep all cones for persistent obstacle tracking.
+        K_all = cone_rects_road(cones, road, cfg.cone_margin_m)
+
+        all_ahead_hi = None
+
+        if len(K_all):
+            all_ks_hi = K_all[:, :, 0].max(1)
+            ahead_all = all_ks_hi[all_ks_hi > s0]
+
+            if len(ahead_all):
+                all_ahead_hi = float(ahead_all.max())
+
+        # Detect an active lane change.
+        if abs(d0 - cfg.d_home) > 0.75 or (
+            self.prev is not None
+            and abs(self.prev.d_target - cfg.d_home) > 0.75
+        ):
+            self.lane_change_active = True
+
+        # Remember the furthest obstacle.
+        if self.lane_change_active and all_ahead_hi is not None:
+            self.last_obstacle_s = max(
+                all_ahead_hi,
+                self.last_obstacle_s
+                if self.last_obstacle_s is not None
+                else all_ahead_hi
+            )
+
+        # Filter cones for current collision checking.
+        K = K_all
+
         if len(K):
             ks_lo, ks_hi = K[:, :, 0].min(1), K[:, :, 0].max(1)
-            keep = (ks_hi >= s0 - g.length_m) & (ks_lo <= S[-1] + g.length_m)
+
+            keep = (
+                (ks_hi >= s0 - g.length_m)
+                & (ks_lo <= S[-1] + g.length_m)
+            )
+
             K, ks_hi = K[keep], ks_hi[keep]
-        ahead_hi = ks_hi[ks_hi > s0].max() if len(K) and np.any(ks_hi > s0) else None
+
+        ahead_hi = (
+            ks_hi[ks_hi > s0].max()
+            if len(K) and np.any(ks_hi > s0)
+            else None
+        )
+        # Remember the furthest obstacle encountered during a lane change.
+        if ahead_hi is not None:
+            if self.lane_change_active:
+                if self.last_obstacle_s is None:
+                    self.last_obstacle_s = ahead_hi
+                else:
+                    self.last_obstacle_s = max(self.last_obstacle_s, ahead_hi)
 
         # -------- candidate set
         half_w = g.width_m / 2 + cfg.vehicle_buffer_m
+
         d_lo = min(c.d_min for c in corridors) + half_w
         d_hi = max(c.d_max for c in corridors) - half_w
-        targets = set(np.round(np.arange(d_lo, d_hi + 1e-9, cfg.lateral_step_m), 4).tolist())
-        targets |= {cfg.d_home, round(float(np.clip(d0, d_lo, d_hi)), 4)}
+
+        targets = set(
+            np.round(
+                np.arange(d_lo, d_hi + 1e-9, cfg.lateral_step_m), 4
+            ).tolist()
+        )
+
+        targets |= {
+            cfg.d_home,
+            round(float(np.clip(d0, d_lo, d_hi)), 4)
+        }
+
         cands = []
+
         for d1 in sorted(targets):
             for L1 in cfg.transition_lengths_m:
                 for delay in cfg.transition_delays_m:
                     cands.append((d1, L1, delay, False))
-                    if ahead_hi is not None and abs(d1 - cfg.d_home) > 1e-6:
-                        cands.append((d1, L1, delay, True))
-        s_ret = None if ahead_hi is None else ahead_hi + g.length_m / 2 + cfg.return_gap_m
 
         # All candidates at once (broadcast over the candidate axis; identical to
         # calling quintic_blend per candidate, ~50x fewer numpy calls).
@@ -281,14 +353,125 @@ class LocalPlanner:
         # the MPC absorbs any small initial heading error.
         D, D1, D2 = quintic_blend(S[None, :], s0 + cdel, cL1, d0, cd1, slope)
         D, D1, D2 = (np.broadcast_to(a, (len(cands), len(S))).copy() for a in (D, D1, D2))
-        if cret.any():
-            start = np.maximum(s_ret, s0 + cdel[cret] + cL1[cret])
-            L2 = np.maximum(cL1[cret], 15.0)
-            r, rd, rdd = quintic_blend(S[None, :], start, L2, cd1[cret], cfg.d_home)
-            after = S[None, :] >= start
-            D[cret] = np.where(after, r, D[cret])
-            D1[cret] = np.where(after, rd, D1[cret])
-            D2[cret] = np.where(after, rdd, D2[cret])
+
+        # -------- dedicated return-to-home trajectory
+
+        home_return_idx = None
+        return_start = None
+
+        if (
+            self.lane_change_active
+            and self.last_obstacle_s is not None
+            and abs(d0 - cfg.d_home) > 0.35
+        ):
+
+            # Set the return boundaries only once.
+            if self.return_start_s is None:
+
+                EARLY_RETURN_OFFSET_M = 1.5
+                self.return_start_s = (
+                    self.last_obstacle_s
+                    + g.length_m / 2
+                    + cfg.return_gap_m
+                    - EARLY_RETURN_OFFSET_M
+                )
+
+                self.return_end_s = (
+                    self.return_start_s
+                    + max(cfg.transition_lengths_m)
+                )
+
+            return_start = self.return_start_s
+            return_end = self.return_end_s
+
+            # Before the return starts, hold the current lane.
+            if s0 < return_start:
+
+                rd, rdd, rddd = quintic_blend(
+                    S,
+                    return_start,
+                    return_end - return_start,
+                    d0,
+                    cfg.d_home,
+                    0.0
+                )
+
+            # Once the return starts, preserve its fixed endpoint
+            # across subsequent replanning cycles.
+            else:
+
+                remaining = max(
+                    return_end - s0,
+                    cfg.sample_spacing_m
+                )
+
+                rd, rdd, rddd = quintic_blend(
+                    S,
+                    s0,
+                    remaining,
+                    d0,
+                    cfg.d_home,
+                    m0
+                )
+
+            home_return_idx = len(cands)
+
+            cands.append((
+                cfg.d_home,
+                max(cfg.transition_lengths_m),
+                0.0,
+                "home_return"
+            ))
+
+            D = np.vstack([D, rd])
+            D1 = np.vstack([D1, rdd])
+            D2 = np.vstack([D2, rddd])
+
+
+        # half_w = g.width_m / 2 + cfg.vehicle_buffer_m
+        # d_lo = min(c.d_min for c in corridors) + half_w
+        # d_hi = max(c.d_max for c in corridors) - half_w
+        # targets = set(np.round(np.arange(d_lo, d_hi + 1e-9, cfg.lateral_step_m), 4).tolist())
+        # targets |= {cfg.d_home, round(float(np.clip(d0, d_lo, d_hi)), 4)}
+        # cands = []
+        
+        s_ret = None if ahead_hi is None else ahead_hi + g.length_m / 2 + cfg.return_gap_m
+        # # Use the remembered obstacle position when cones disappear
+        # # from the local observation horizon.
+        # obstacle_end = ahead_hi
+
+        # if self.lane_change_active and self.last_obstacle_s is not None:
+        #     obstacle_end = max(
+        #         self.last_obstacle_s,
+        #         ahead_hi if ahead_hi is not None else self.last_obstacle_s
+        #     )
+
+        # s_ret = (
+        #     None if obstacle_end is None
+        #     else obstacle_end + g.length_m / 2 + cfg.return_gap_m
+        # )
+
+        # for d1 in sorted(targets):
+        #     for L1 in cfg.transition_lengths_m:
+        #         for delay in cfg.transition_delays_m:
+        #             cands.append((d1, L1, delay, False))
+        #             # if ahead_hi is not None and abs(d1 - cfg.d_home) > 1e-6:
+        #             #     cands.append((d1, L1, delay, True))
+        #             if s_ret is not None and abs(d1 - cfg.d_home) > 1e-6:
+        #                 cands.append((d1, L1, delay, True))
+
+        # D = np.empty((len(cands), len(S))); D1 = np.empty_like(D); D2 = np.empty_like(D)
+        # for i, (d1, L1, delay, ret) in enumerate(cands):
+        #     # Delayed candidates hold the current offset (slope 0) until s0 + delay;
+        #     # the MPC absorbs any small initial heading error.
+        #     d, dd, ddd = quintic_blend(S, s0 + delay, L1, d0, d1, m0 if delay == 0 else 0.0)
+        #     if ret:
+        #         start = max(s_ret, s0 + delay + L1)
+        #         L2 = max(L1, 15.0)
+        #         r, rd, rdd = quintic_blend(S, start, L2, d1, cfg.d_home)
+        #         after = S >= start
+        #         d, dd, ddd = np.where(after, r, d), np.where(after, rd, dd), np.where(after, rdd, ddd)
+        #     D[i], D1[i], D2[i] = d, dd, ddd
 
         # "Continue" candidate: the previously committed PASS path, re-sampled on
         # the new s-grid. Without it, every replan restarts the transition curve at
@@ -323,14 +506,72 @@ class LocalPlanner:
                 if overlap.any():
                     d_prev = np.interp(S[overlap], self.prev.s, self.prev.d)
                     cost += cfg.w_consistency * np.mean((D[:, overlap] - d_prev) ** 2, axis=1)
+            # cost[~safe] = np.inf
+            # i = int(np.argmin(cost))
+
             cost[~safe] = np.inf
-            i = int(np.argmin(cost))
+            # Once the remembered obstruction is behind us, prioritize
+            # returning to the original lane.
+            force_return = (
+                self.lane_change_active
+                and s_ret is not None
+                and s0 >= s_ret
+            )
+
+            home_candidates = [
+                j for j, c in enumerate(cands)
+                if abs(c[0] - cfg.d_home) < 1e-6
+                and c[3] is False
+                and safe[j]
+            ]
+
+            if force_return and home_candidates:
+                i = min(home_candidates, key=lambda j: cost[j])
+            else:
+                i = int(np.argmin(cost))
+
+
+
             # Commitment: keep the previous path while it stays safe unless an
             # alternative is better by a clear margin. Re-anchored "start a bit
             # later" candidates otherwise win by tiny amounts every cycle and the
             # manoeuvre is postponed until it is no longer feasible.
-            if cands[-1][3] == "continue" and safe[-1] and cost[-1] - cost[i] < cfg.switch_margin:
+            
+            # if cands[-1][3] == "continue" and safe[-1] and cost[-1] - cost[i] < cfg.switch_margin:
+            #     i = len(cands) - 1
+
+            # if (
+            #     not force_return
+            #     and cands[-1][3] == "continue"
+            #     and safe[-1]
+            #     and cost[-1] - cost[i] < cfg.switch_margin
+            # ):
+            #     i = len(cands) - 1
+
+            # Prioritize returning to the original lane once the
+            # return trajectory is inside the planning horizon.
+            return_is_in_horizon = (
+                home_return_idx is not None
+                and return_start is not None
+                and return_start < S[-1] - 1e-6
+                and s0 < (self.return_end_s or math.inf)
+            )
+
+            if return_is_in_horizon and safe[home_return_idx]:
+
+                i = home_return_idx
+
+            # Otherwise retain the previous path commitment.
+            elif (
+                cands[-1][3] == "continue"
+                and safe[-1]
+                and cost[-1] - cost[i] < cfg.switch_margin
+            ):
+
                 i = len(cands) - 1
+
+
+
             kind = "continue previous" if cands[i][3] == "continue" else \
                 f"L={cands[i][1]:.0f}, delay={cands[i][2]:.0f}, return={cands[i][3]}"
             plan = self._make_plan("PASS", f"safe path to d={cands[i][0]:+.2f} ({kind})",
@@ -344,9 +585,74 @@ class LocalPlanner:
             s_stop = max(s0, s_conflict - cfg.stop_buffer_m)
             plan = self._make_plan("STOP", f"no safe path in permitted corridors; first conflict at "
                                    f"s={s_conflict:.1f}", road, S, D[i], D1[i], D2[i], cands[i][0], ego, s_stop)
+
+        # Update lane-change state.
+        if plan.decision == "PASS":
+
+            if abs(plan.d_target - cfg.d_home) > 0.35:
+                # Vehicle is using a lane other than its original lane.
+                self.lane_change_active = True
+                self.returning_home = False
+                self.lane_change_target = plan.d_target
+
+                if ahead_hi is not None:
+                    if self.last_obstacle_s is None:
+                        self.last_obstacle_s = ahead_hi
+                    else:
+                        self.last_obstacle_s = max(
+                            self.last_obstacle_s, ahead_hi
+                        )
+
+            elif self.lane_change_active:
+                # The planner has selected a path back home.
+                self.returning_home = True
+
+                # Reset only after the vehicle physically reaches its
+                # original lane with a reasonably aligned heading.
+                if abs(d0 - cfg.d_home) < 0.25 and abs(m0) < 0.08:
+                    self.lane_change_active = False
+                    self.returning_home = False
+                    self.lane_change_target = None
+                    self.last_obstacle_s = None
+
+
+        # plan.n_candidates, plan.n_safe = len(cands), n_safe
+        # self.prev = plan
+        # return plan
         plan.n_candidates, plan.n_safe = len(cands), n_safe
+
+        # Start tracking the lane change as soon as a detour is selected.
+        if (
+            plan.decision == "PASS"
+            and abs(plan.d_target - cfg.d_home) > 0.75
+        ):
+
+            self.lane_change_active = True
+
+            if all_ahead_hi is not None:
+                self.last_obstacle_s = max(
+                    all_ahead_hi,
+                    self.last_obstacle_s
+                    if self.last_obstacle_s is not None
+                    else all_ahead_hi
+                )
+
+        # Reset only after physically returning to the original lane.
+        if (
+            self.lane_change_active
+            and abs(d0 - cfg.d_home) < 0.30
+            and abs(m0) < 0.08
+            and abs(plan.d_target - cfg.d_home) < 0.35
+        ):
+
+            self.lane_change_active = False
+            self.last_obstacle_s = None
+            self.return_start_s = None
+            self.return_end_s = None
+
         self.prev = plan
         return plan
+
 
     def _first_bad(self, S, D, D1, D2, K, corridors):
         cfg, g = self.cfg, self.geom
