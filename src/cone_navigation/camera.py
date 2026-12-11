@@ -22,8 +22,8 @@ class CameraSensor:
         # Create RGB camera
         bp = sess.blueprint("sensor.camera.rgb")
 
-        bp.set_attribute("image_size_x", "960")
-        bp.set_attribute("image_size_y", "540")
+        bp.set_attribute("image_size_x", "1280")
+        bp.set_attribute("image_size_y", "720")
         bp.set_attribute("fov", "90")
         bp.set_attribute("sensor_tick", "0.05")
 

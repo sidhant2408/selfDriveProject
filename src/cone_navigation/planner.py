@@ -342,17 +342,23 @@ class LocalPlanner:
                 for delay in cfg.transition_delays_m:
                     cands.append((d1, L1, delay, False))
 
-        # All candidates at once (broadcast over the candidate axis; identical to
-        # calling quintic_blend per candidate, ~50x fewer numpy calls).
-        cd1 = np.array([c[0] for c in cands], float)[:, None]
-        cL1 = np.array([c[1] for c in cands], float)[:, None]
-        cdel = np.array([c[2] for c in cands], float)[:, None]
-        cret = np.array([c[3] is True for c in cands])
-        slope = np.where(cdel == 0, m0, 0.0)
-        # Delayed candidates hold the current offset (slope 0) until s0 + delay;
-        # the MPC absorbs any small initial heading error.
-        D, D1, D2 = quintic_blend(S[None, :], s0 + cdel, cL1, d0, cd1, slope)
-        D, D1, D2 = (np.broadcast_to(a, (len(cands), len(S))).copy() for a in (D, D1, D2))
+        D = np.empty((len(cands), len(S)))
+        D1 = np.empty_like(D)
+        D2 = np.empty_like(D)
+
+        for i, (d1, L1, delay, _ret) in enumerate(cands):
+
+            d, dd, ddd = quintic_blend(
+                S,
+                s0 + delay,
+                L1,
+                d0,
+                d1,
+                m0 if delay == 0 else 0.0
+            )
+
+            D[i], D1[i], D2[i] = d, dd, ddd
+
 
         # -------- dedicated return-to-home trajectory
 

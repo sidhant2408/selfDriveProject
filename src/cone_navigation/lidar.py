@@ -24,9 +24,9 @@ class LidarSensor:
 
         # Create a standard ray-cast LiDAR sensor
         bp = sess.blueprint("sensor.lidar.ray_cast")
-        bp.set_attribute("channels", "64")
-        bp.set_attribute("range", "50")
-        bp.set_attribute("points_per_second", "1300000")
+        bp.set_attribute("channels", "128")
+        bp.set_attribute("range", "60")
+        bp.set_attribute("points_per_second", "2560000")
         bp.set_attribute("rotation_frequency", "20")
         bp.set_attribute("upper_fov", "5")
         bp.set_attribute("lower_fov", "-30")
@@ -35,7 +35,7 @@ class LidarSensor:
         if bp.has_attribute("dropoff_general_rate"):
             bp.set_attribute("dropoff_general_rate", "0.0")
 
-        print("[LiDAR] Configuration: 64 channels, 1300000 points/sec")
+        print("[LiDAR] Configuration: 128 channels, 2560000 points/sec")
 
         # Mount LiDAR above the vehicle
         transform = carla.Transform(
