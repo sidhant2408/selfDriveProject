@@ -6,7 +6,7 @@ simulation:
   tick_timeout_s: 10.0           # per world.tick(); one diagnosed retry on timeout
   fixed_delta_seconds: 0.05      # 20 Hz physics / control tick
   seed: 42
-  max_episode_seconds: 40
+  max_episode_seconds: 100
   no_rendering_mode: false
   require_version_match: true    # client libcarla must equal server libcarla
 
@@ -81,8 +81,8 @@ actuation:
   max_throttle: 0.6
   steer_gain: 0.77                 # effective wheel angle = gain * steer * max_wheel_steer
   max_steer_change_per_tick: 0.05  # normalised steer units per 0.05 s tick
-  speed_feedback_gain: 0.1         # a_cmd += k * (v_mpc_next - v_measured)
-  standstill_brake: 0.1            # hold brake when the target speed is ~0 and nearly stopped
+  speed_feedback_gain: 0.8         # a_cmd += k * (v_mpc_next - v_measured)
+  standstill_brake: 0.4            # hold brake when the target speed is ~0 and nearly stopped
 
 uncertainty:
   provider: ground_truth
@@ -93,4 +93,4 @@ uncertainty:
   adaptive_k: 2.0
 
 smoke_test:
-  duration_s: 20.0
+  duration_s: 10.0

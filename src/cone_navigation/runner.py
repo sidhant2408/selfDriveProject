@@ -30,147 +30,10 @@ class EpisodeResult:
     plans: list = field(default_factory=list)   # (t, Plan) snapshots, ~1 Hz
 
 
-# def test_reverse_throttle(plant, tick_dt: float):
-#     """Temporary CARLA-only reverse launch test."""
-#     import carla
-#     import math
-
-#     ego = plant.ego
-#     world = ego.get_world()
-#     original_transform = ego.get_transform()
-
-#     throttle_values = [0.25, 0.28, 0.30, 0.32, 0.35]
-#     test_ticks = round(1.0 / tick_dt)
-
-#     print("\n========== REVERSE THROTTLE TEST ==========")
-
-#     try:
-#         for throttle in throttle_values:
-#             # Stop and reset before each trial.
-#             ego.apply_control(carla.VehicleControl(
-#                 throttle=0.0,
-#                 brake=1.0,
-#                 reverse=False,
-#                 manual_gear_shift=False,
-#             ))
-#             world.tick()
-
-#             ego.set_transform(original_transform)
-#             ego.set_target_velocity(carla.Vector3D(0, 0, 0))
-#             ego.set_target_angular_velocity(carla.Vector3D(0, 0, 0))
-
-#             # Allow physics to settle while braking.
-#             for _ in range(5):
-#                 world.tick()
-
-#             start = ego.get_transform().location
-
-#             # Engage reverse at rest.
-            
-            
-#             # Explicitly select reverse gear while holding the vehicle stationary.
-#             ego.set_autopilot(False)
-
-#             ego.apply_control(carla.VehicleControl(
-#                 throttle=0.0,
-#                 brake=1.0,
-#                 steer=0.0,
-#                 gear=-1,
-#                 manual_gear_shift=True,
-#             ))
-
-#             # Wait for the gear selection to register.
-#             # reverse_engaged = False
-
-#             # for _ in range(20):
-#             #     world.tick()
-#             #     control = ego.get_control()
-
-#             #     if control.manual_gear_shift and control.gear == -1:
-#             #         reverse_engaged = True
-#             #         break
-
-#             # if not reverse_engaged:
-#             #     print(
-#             #         f"Throttle={throttle:.2f} | "
-#             #         f"SKIPPED: reverse gear not selected | "
-#             #         f"gear={ego.get_control().gear}"
-#             #     )
-#             #     continue
-
-            
-#             # Apply reverse selection and throttle together,
-#             # matching the normal CARLA plant control method.
-#             for _ in range(test_ticks):
-#                 ego.apply_control(carla.VehicleControl(
-#                     throttle=throttle,
-#                     brake=0.0,
-#                     steer=0.0,
-#                     reverse=True,
-#                     manual_gear_shift=False,
-#                 ))
-#                 world.tick()
-
-#             applied = ego.get_control()
-
-
-
-
-#             # Hold constant reverse throttle for one second.
-#             # for _ in range(test_ticks):
-#             #     ego.apply_control(carla.VehicleControl(
-#             #         throttle=throttle,
-#             #         brake=0.0,
-#             #         steer=0.0,
-#             #         reverse=True,
-#             #         manual_gear_shift=False,
-#             #     ))
-#             #     world.tick()
-
-#             end = ego.get_transform().location
-#             velocity = ego.get_velocity()
-#             forward = ego.get_transform().get_forward_vector()
-
-#             signed_speed = (
-#                 velocity.x * forward.x
-#                 + velocity.y * forward.y
-#                 + velocity.z * forward.z
-#             )
-
-#             displacement = math.sqrt(
-#                 (end.x - start.x) ** 2 +
-#                 (end.y - start.y) ** 2
-#             )
-
-#             applied = ego.get_control()
-
-#             print(
-#                 f"Throttle={throttle:.2f} | "
-#                 f"Speed={signed_speed:+.3f} m/s | "
-#                 f"Displacement={displacement:.3f} m | "
-#                 f"Gear={applied.gear} | "
-#                 f"Manual={applied.manual_gear_shift}"
-#             )
-
-#     finally:
-#         ego.apply_control(carla.VehicleControl(
-#             throttle=0.0,
-#             brake=1.0,
-#             steer=0.0,
-#             reverse=False,
-#         ))
-
-#     print("========== TEST COMPLETE ==========\n")
-
 def run_episode(plant, provider, planner: LocalPlanner, mpc: KinematicMPC, road, scenario, geom,
                 truth_cones, tick_dt: float, max_seconds: float, plan_every: int = 4,
                 stop_stable_s: float = 2.0, on_tick=None,
                 uturn_controller: UTurnController | None = None) -> EpisodeResult:
-    #     # TEMPORARY: reverse throttle calibration
-    # test_reverse_throttle(plant, tick_dt)
-    # raise SystemExit("Reverse throttle test finished.")
-
-    ctrl_every = max(1, round(mpc.cfg.dt / tick_dt))
     ctrl_every = max(1, round(mpc.cfg.dt / tick_dt))
     metrics = EpisodeMetrics(truth_cones, road, scenario.corridors, geom)
     plan: Plan | None = None
@@ -180,7 +43,8 @@ def run_episode(plant, provider, planner: LocalPlanner, mpc: KinematicMPC, road,
     outcome = "TIMEOUT"
     uturn_active = False
     reverse = False
-    previous_reverse = None
+    last_uturn_tag = None
+
     uturn_cfg = scenario.raw.get("uturn", {})
     uturn_enabled = bool(uturn_cfg.get("enabled", False))
     uturn_detection_distance_m = float(
@@ -239,39 +103,20 @@ def run_episode(plant, provider, planner: LocalPlanner, mpc: KinematicMPC, road,
         # ---------------------------------------------------------
         active_plan = plan
         reverse = False
-        reverse_launch = False
 
         if uturn_active:
             maneuver = uturn_controller.update(ego)
-
-            reverse_launch = (
-                maneuver.state == UTurnState.TURN_REVERSE
-            )
-            print(
-                f"[UTURN] state={maneuver.state} "
-                f"index={uturn_controller.index}/"
-                f"{len(uturn_controller.trajectory)} "
-                f"reverse={maneuver.reverse} "
-                f"completed={maneuver.completed} "
-                f"aborted={maneuver.aborted} "
-                f"reason={maneuver.reason} "
-                f"speed={ego.speed_mps:.2f}"
-            )
+            if (maneuver.state, uturn_controller.index) != last_uturn_tag:
+                last_uturn_tag = (maneuver.state, uturn_controller.index)
+                print(
+                    f"[UTURN] t={t:5.1f}s state={maneuver.state.name} "
+                    f"segment={uturn_controller.index + 1}/{max(1, len(uturn_controller.segments))} "
+                    f"reverse={maneuver.reverse} s={s:.1f} d={d:+.2f} "
+                    f"| {maneuver.reason}"
+                )
 
             active_plan = maneuver.plan
             reverse = maneuver.reverse
-            reverse_launch = (
-                maneuver.state == UTurnState.TURN_REVERSE
-            )
-        # Reset MPC warm-start when entering U-turn or changing gear.
-            if previous_reverse is None or reverse != previous_reverse:
-                mpc.reset()
-                print(
-                    f"[MPC RESET] reverse gear changed: "
-                    f"{previous_reverse} -> {reverse}"
-                )
-
-            previous_reverse = reverse
 
             if maneuver.aborted:
                 outcome = "STOPPED"
@@ -287,27 +132,10 @@ def run_episode(plant, provider, planner: LocalPlanner, mpc: KinematicMPC, road,
         # ---------------------------------------------------------
         # 4. Run MPC using whichever plan is currently active
         # ---------------------------------------------------------
-        # U-turn gear transitions change the signed-velocity reference.
-        # Never reuse an MPC solution computed for the previous gear.
-        fresh = uturn_active or k % ctrl_every == 0 or res is None
+        fresh = k % ctrl_every == 0 or res is None
 
         if fresh:
             reference = build_reference(active_plan, ego, mpc.cfg)
-            if uturn_active and reverse and uturn_controller.index == 30:
-                print("[UTURN REF DEBUG]")
-                print(
-                    f"ego: x={ego.x:.3f}, y={ego.y:.3f}, "
-                    f"yaw={ego.yaw:.3f}, v={ego.speed_mps:.3f}"
-                )
-
-                for j in range(min(5, reference.shape[0])):
-                    print(
-                        f"  ref[{j}]: "
-                        f"x={reference[j, 0]:.3f}, "
-                        f"y={reference[j, 1]:.3f}, "
-                        f"yaw={reference[j, 2]:.3f}, "
-                        f"v={reference[j, 3]:.3f}"
-                    )
             res = mpc.solve(ego, reference)
 
             if not res.ok:
@@ -316,42 +144,19 @@ def run_episode(plant, provider, planner: LocalPlanner, mpc: KinematicMPC, road,
         # ---------------------------------------------------------
         # 5. Apply the control, including the gear selection
         # ---------------------------------------------------------
-        if reverse and abs(ego.speed_mps) < 0.10:
-            print(
-                f"[REVERSE-STOP] "
-                f"ego_v={ego.speed_mps:+.3f} "
-                f"ref_v0={res.reference[0, 3]:+.3f} "
-                f"ref_v1={res.reference[1, 3]:+.3f} "
-                f"mpc_accel={res.accel:+.3f} "
-                f"mpc_v_next={res.v_next:+.3f} "
-                f"solver_ok={res.ok} "
-                f"status={res.status}"
-            )
-        
-        
-        
-        # reverse_launch = (
-        #         maneuver.state == UTurnState.TURN_REVERSE
-        #     )
+        # Pre-steer while stopped at a cusp: put the wheels at the next
+        # segment's initial lock so the car does not start with the wrong angle.
+        if uturn_active and getattr(maneuver, "steer_hint", None) is not None:
+            hint = max(-mpc.cfg.max_steer, min(mpc.cfg.max_steer, float(maneuver.steer_hint)))
+            res.delta = hint
+            mpc.last_u[1] = hint
+
         cmd = plant.apply(
             res.accel,
             res.delta,
             res.v_next,
             reverse=reverse,
-            reverse_launch=reverse_launch
         )
-        if uturn_active and maneuver.reverse:
-            print(
-                f"[REVERSE DEBUG] "
-                f"state={maneuver.state} "
-                f"index={uturn_controller.index} "
-                f"v_now={ego.speed_mps:+.3f} "
-                f"accel={res.accel:+.3f} "
-                f"v_next={res.v_next:+.3f} "
-                f"throttle={cmd.get('throttle', float('nan')):.3f} "
-                f"brake={cmd.get('brake', float('nan')):.3f} "
-                f"reverse={reverse}"
-            )
         row = metrics.update(
             t, ego, active_plan, res, cmd, plan_time, fresh
         )

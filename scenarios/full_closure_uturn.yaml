@@ -35,20 +35,45 @@ corridors:
 uturn:
   enabled: true
   detection_distance_m: 15.0
-  max_reverse_speed_mps: 1.0
-  max_forward_turn_speed_mps: 1.5
   return_to_start: true
-  trajectory_step_m: 0.5
-  position_tolerance_m: 2.0
-  heading_tolerance_deg: 10.0
-  trajectory_sample_spacing_m: 0.20
-  vehicle_clearance_m: 0.15
-  max_candidate_radius_m: 12.0
-  max_search_nodes: 50000
-  waypoint_tolerance_m: 0.20
-  minimum_turn_radius_scale: 1.0
-  stop_speed_threshold_mps: 0.05
 
+  # --- speeds (m/s) and ramps
+  max_forward_turn_speed_mps: 1.0
+  max_reverse_speed_mps: 1.0
+  return_speed_mps: 2.5
+  min_creep_speed_mps: 0.3        # reference never drops below this until the segment end
+  accel_mps2: 0.6
+  decel_mps2: 0.5
+
+  # --- stopping / gear shifting
+  stop_speed_threshold_mps: 0.05
+  stop_dwell_s: 0.5               # stand still this long before planning
+  shift_dwell_s: 2.0              # stand still this long at every cusp (wheels swing to the next lock, ~1.7 s)
+  waypoint_tolerance_m: 0.20      # "arrived" distance (also needs speed ~ 0)
+
+  # --- Hybrid A* search
+  primitive_length_m: 1.0
+  trajectory_sample_spacing_m: 0.25
+  search_xy_resolution_m: 0.4
+  search_yaw_bins: 36
+  max_search_nodes: 60000
+  max_plan_time_s: 40.0
+  max_candidate_radius_m: 14.0
+  steer_margin: 0.95              # plan with 95 % of the MPC steering limit
+  gear_switch_penalty: 15.0
+  reverse_penalty: 0.6
+  vehicle_clearance_m: 0.30
+  closure_standoff_m: 3.0         # keep the car this far from the nearest cone
+  heuristic_weight: 1.0
+  steer_fractions: [-1.0, -0.5, 0.0, 0.5, 1.0]
+  replan_keep_dist_m: 0.35        # keep the old plan if the re-plan is longer and the car is this close
+  replan_keep_yaw_deg: 15.0
+  max_replans: 6                  # re-plan from the real pose at each cusp
+  goal_lateral_tol_m: 0.9
+  goal_heading_tol_deg: 18.0
+
+  # --- return leg
+  return_blend_length_m: 8.0
 
 cones:
   - {id: c0, s: 40.0, d: -1.50, state: upright}
