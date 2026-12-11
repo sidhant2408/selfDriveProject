@@ -1,0 +1,73 @@
+name: full_closure_uturn
+description: >
+  Complete road closure. Vehicle detects obstruction,
+  executes a safe U-turn and returns to its starting area.
+
+map: Town10HD_Opt
+seed: 42
+
+ground_truth_label: CLOSURE
+
+route:
+  anchor: {x: -24.34, y: -57.79}
+  expected_road_id: 7
+  expected_lane_id: -2
+  length_m: 85.0
+  sample_spacing_m: 1.0
+
+ego:
+  s: 0.0
+  d: 0.0
+  spawn_z_offset_m: 0.3
+
+goal:
+  s_min: 0.0
+  s_max: 5.0
+  d_min: -1.75
+  d_max: 1.75
+
+corridors:
+  - {name: ego_lane,      s_start: 0.0, s_end: 85.0, d_min: -1.75, d_max: 1.75}
+  - {name: left_lane,     s_start: 0.0, s_end: 85.0, d_min:  1.75, d_max: 5.25}
+  - {name: opposite_lane, s_start: 0.0, s_end: 85.0, d_min:  5.25, d_max: 8.75}
+
+
+uturn:
+  enabled: true
+  detection_distance_m: 15.0
+  max_reverse_speed_mps: 1.0
+  max_forward_turn_speed_mps: 1.5
+  return_to_start: true
+  trajectory_step_m: 0.5
+  position_tolerance_m: 2.0
+  heading_tolerance_deg: 10.0
+  trajectory_sample_spacing_m: 0.20
+  vehicle_clearance_m: 0.15
+  max_candidate_radius_m: 12.0
+  max_search_nodes: 50000
+  waypoint_tolerance_m: 0.20
+  minimum_turn_radius_scale: 1.0
+  stop_speed_threshold_mps: 0.05
+
+
+cones:
+  - {id: c0, s: 40.0, d: -1.50, state: upright}
+  - {id: c1, s: 40.0, d: -0.75, state: upright}
+  - {id: c2, s: 40.0, d:  0.00, state: upright}
+  - {id: c3, s: 40.0, d:  0.75, state: fallen, yaw_offset_deg: 90}   # lying across the road
+  - {id: c4, s: 40.0, d:  1.50, state: upright}
+  - {id: c5, s: 40.0, d:  2.25, state: upright}
+  - {id: c6, s: 40.0, d:  3.00, state: upright}
+  - {id: c7, s: 40.0, d:  3.75, state: upright}
+  - {id: c8, s: 40.0, d:  4.50, state: upright}
+  - {id: c9, s: 40.0, d: 5.25, state: upright}
+  - {id: c10, s: 40.0, d: 6.00, state: upright}
+  - {id: c11, s: 40.0, d: 6.75, state: upright}
+  - {id: c12, s: 40.0, d: 7.50, state: fallen, yaw_offset_deg: 150}
+  - {id: c13, s: 40.0, d: 8.25, state: upright}
+  - {id: c14, s: 40.0, d: 9.00, state: upright}
+  - {id: c15, s: 40.0, d: 9.75, state: upright}
+  - {id: c16, s: 40.0, d: 10.50, state: upright}
+  - {id: c17, s: 40.0, d: 11.25, state: upright}
+  - {id: c18, s: 40.0, d: 12.00, state: upright}
+  - {id: c19, s: 40.0, d: 12.75, state: upright}
