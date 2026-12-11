@@ -26,8 +26,8 @@ route:
 
 ego: {s: 0.0, d: 0.0, spawn_z_offset_m: 0.3}
 
-goal: {s_min: 70.0, s_max: 80.0, d_min: -1.75, d_max: 5.25}
-
+#goal: {s_min: 70.0, s_max: 80.0, d_min: -1.75, d_max: 5.25}
+goal: {s_min: 79.0, s_max: 85.0, d_min: -1.75, d_max: 5.25}
 corridors:
   - {name: ego_lane,          s_start: 0.0,  s_end: 85.0, d_min: -1.75, d_max: 1.75}
   - {name: left_lane_detour,  s_start: 10.0, s_end: 85.0, d_min: 1.75,  d_max: 5.25}

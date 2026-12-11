@@ -13,7 +13,7 @@ simulation:
 # Measured on CARLA 1.0 (Town10HD_Opt, 2026-11-23) from the actor bounding box and
 # VehiclePhysicsControl.wheels (wheel locations are in world METERS in this build).
 vehicle:
-  blueprint: vehicle.tesla.model3
+  blueprint: vehicle.lincoln.mkz
   length_m: 4.694                # 2 * bbox.extent.x
   width_m: 2.088                 # 2 * bbox.extent.y (includes mirrors -> conservative)
   wheelbase_m: 2.875             # front axle x - rear axle x
@@ -37,7 +37,7 @@ planner:
   lateral_step_m: 0.15             # candidate target-offset grid
   transition_lengths_m: [12.0, 18.0, 25.0]
   transition_delays_m: [0.0, 4.0, 8.0]
-  return_gap_m: 3.0                # extra distance after the last cone before returning
+  return_gap_m: 1.0                # extra distance after the last cone before returning
   base_clearance_m: 0.40           # cone footprint inflation (fixed margin)
   vehicle_buffer_m: 0.05           # added around the ego bounding box
   stop_buffer_m: 1.5               # stop this far (ego centre) before the first conflict
